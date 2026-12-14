@@ -82,14 +82,24 @@
 
 <script>
 "use strict";
+function fetchT(url, opts, ms) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms || 15000);
+  return fetch(url, Object.assign({}, opts, { signal: ctl.signal })).finally(() => clearTimeout(t));
+}
 // Reads the codec info of an MP4/MOV file straight from Drive using small byte-range requests
 // (a few KB in total, even for a multi-GB file). Self-contained: also copied into each player page.
 async function analyzeMp4(url, size) {
   const rd = async (start, len) => {
     if (size && start + len > size) len = size - start;
-    const r = await fetch(url, { headers: { Range: "bytes=" + start + "-" + (start + len - 1) } });
-    if (!r.ok) { const e = new Error("HTTP " + r.status); e.status = r.status; e.body = await r.text().catch(() => ""); throw e; }
-    return new DataView(await r.arrayBuffer());
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 20000);
+    let r;
+    try { r = await fetch(url, { headers: { Range: "bytes=" + start + "-" + (start + len - 1) }, signal: ctl.signal }); }
+    catch (x) { clearTimeout(timer); const e = new Error(x.name === "AbortError" ? "timeout" : "network"); e.kind = e.message; throw e; }
+    if (!r.ok) { clearTimeout(timer); const e = new Error("HTTP " + r.status); e.status = r.status; e.body = await r.text().catch(() => ""); throw e; }
+    if (r.status !== 206 && !(start === 0 && size && len >= size)) { ctl.abort(); clearTimeout(timer); const e = new Error("norange"); e.kind = "norange"; throw e; }
+    const buf = await r.arrayBuffer(); clearTimeout(timer);
+    return new DataView(buf);
   };
   const tag = (dv, o) => String.fromCharCode(dv.getUint8(o), dv.getUint8(o + 1), dv.getUint8(o + 2), dv.getUint8(o + 3));
   const out = { tracks: [], moovAtEnd: false };
@@ -272,14 +282,20 @@ $("check").onclick = async () => {
     const body = await r.json().catch(() => ({}));
     if (!r.ok) return msg("linkMsg", explain(r.status, body), "bad");
     if (!/^video\//.test(body.mimeType || "")) return msg("linkMsg", `This file is "${body.mimeType}", not a video.`, "bad");
-    const media = await fetch(`https://www.googleapis.com/drive/v3/files/${id}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(key)}`, { headers: { Range: "bytes=0-1" } });
+    let media;
+    try { media = await fetchT(`https://www.googleapis.com/drive/v3/files/${id}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(key)}`, { headers: { Range: "bytes=0-1" } }, 15000); }
+    catch (e) { return msg("linkMsg", `Found "${body.name}", but Google Drive didn't send any of the video within 15 seconds. That's on Google's side for this file right now; try again later.`, "bad"); }
     if (!media.ok) return msg("linkMsg", "Found the file, but streaming was refused. " + explain(media.status, await media.json().catch(() => ({}))), "bad");
     msg("linkMsg", "Found it. Checking the video format…");
     let fmtInfo = "", problems = [];
     try {
       const d = describeMp4(await analyzeMp4(`https://www.googleapis.com/drive/v3/files/${id}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(key)}`, Number(body.size) || 0));
       fmtInfo = d.parts.length ? " · " + d.parts.join(" · ") : ""; problems = d.problems;
-    } catch (e) { fmtInfo = " · (couldn't read the format details)"; }
+    } catch (e) {
+      if (e.kind === "norange") problems = ["Google sends this file only in one piece (no jumping), so a big file with its index at the end can't start."];
+      else if (e.kind === "timeout") fmtInfo = " · (Google Drive answered too slowly to read the format details)";
+      else fmtInfo = " · (couldn't read the format details)";
+    }
     if (!$("title").value.trim()) $("title").value = body.name.replace(/\.[^.]{2,4}$/, "");
     const gb = body.size ? ` · ${(body.size / 1e9).toFixed(2)} GB` : "";
     const ms = body.videoMediaMetadata?.durationMillis;
@@ -370,7 +386,7 @@ function playerHtml({ id, key, title, thumb }) {
     <span class="shade"></span><span class="play"><i>▶</i></span><h1>${esc(title)}</h1>
   </button>
   <video id="v" playsinline webkit-playsinline preload="none" hidden></video>
-  <div id="spin" hidden><i></i></div>
+  <div id="spin" hidden><div style="display:grid;justify-items:center;gap:12px"><i></i><span id="load" style="font-size:14px;background:rgba(0,0,0,.55);padding:4px 10px;border-radius:999px">Connecting to Google Drive…</span></div></div>
   <div id="big" hidden><i>▶</i></div>
   <div id="time" class="hide" hidden></div>
   <div id="bar" hidden>
@@ -409,7 +425,17 @@ function goFullscreen() {
   // (add it to the Home Screen to also hide Safari's bars).
 }
 
+let playErr = "", started = false, waitingSince = 0, clickedAt = 0, stallShown = false;
+const STAGE = ["Connecting to Google Drive…", "Reading the video's info…", "Buffering…", "Buffering…", "Starting…"];
+setInterval(() => {
+  if (!clickedAt || failedOnce || stallShown) return;
+  $("load").textContent = STAGE[v.readyState] + (v.readyState < 1 && Date.now() - clickedAt > 8000 ? " (big files with the video's index at the end take longer)" : "");
+  const stuckStart = !started && Date.now() - clickedAt > 30000;
+  const stuckMid = started && waitingSince && Date.now() - waitingSince > 30000;
+  if (stuckStart || stuckMid) { stallShown = true; diagnose("stall"); }
+}, 1000);
 $("cover").onclick = () => {
+  clickedAt = Date.now();
   $("cover").hidden = true;
   v.hidden = false; $("bar").hidden = false; $("time").hidden = false; $("spin").hidden = false;
   goFullscreen();
@@ -417,7 +443,11 @@ $("cover").onclick = () => {
   v.src = API + "?alt=media&supportsAllDrives=true&key=" + encodeURIComponent(C.key);
   const saved = Number(localStorage.getItem(POS)) || 0;
   if (saved > 5) v.addEventListener("loadedmetadata", () => { if (saved < v.duration - 10) v.currentTime = saved; }, { once: true });
-  v.play().catch(() => { $("spin").hidden = true; $("big").hidden = false; });
+  v.preload = "auto";
+  v.play().catch((e) => {
+    playErr = e.name + ": " + e.message;
+    if (e.name === "NotAllowedError") { $("spin").hidden = true; $("big").hidden = false; }
+  });
   showUi();
 };
 
@@ -425,8 +455,9 @@ $("cover").onclick = () => {
 v.onclick = () => { if (v.paused) v.play().catch(() => {}); else v.pause(); showUi(); };
 v.onplay = () => { $("big").hidden = true; showUi(); };
 v.onpause = () => { $("big").hidden = false; showUi(); save(); };
-v.onwaiting = () => { $("spin").hidden = false; };
-v.onplaying = v.oncanplay = () => { $("spin").hidden = true; };
+v.onwaiting = () => { $("spin").hidden = false; waitingSince = Date.now(); };
+v.onplaying = () => { started = true; waitingSince = 0; $("spin").hidden = true; };
+v.oncanplay = () => { if (!v.paused || started) $("spin").hidden = true; };
 v.ontimeupdate = () => {
   $("time").textContent = fmt(v.currentTime) + (v.duration ? " / " + fmt(v.duration) : "");
   if (Math.floor(v.currentTime) % 5 === 0) save();
@@ -441,6 +472,7 @@ $("mute").onclick = (e) => { e.stopPropagation(); v.muted = !v.muted; $("mute").
 stage.addEventListener("mousemove", () => { if (!$("bar").hidden) showUi(); });
 
 // Clear error messages instead of a black screen.
+${fetchT.toString()}
 ${analyzeMp4.toString()}
 ${describeMp4.toString()}
 // If the video can't play here: find the real reason, then switch to Google Drive's own
@@ -457,32 +489,53 @@ function reason(status, b) {
   return "Google refused (" + status + "): " + (m || "unknown reason");
 }
 let failedOnce = false;
-v.onerror = async () => {
+v.onerror = () => diagnose("error");
+async function diagnose(kind) {
   if (failedOnce) return; failedOnce = true;
-  const browserSaid = v.error ? (v.error.message || "error code " + v.error.code) : "";
+  $("load").textContent = "Checking what's wrong…";
+  const browserSaid = kind === "stall"
+    ? "nothing arrived for 30 seconds (browser state " + v.readyState + "/" + v.networkState + (playErr ? ", " + playErr : "") + ")"
+    : (v.error ? (v.error.message || "error code " + v.error.code) : playErr);
   $("spin").hidden = false;
   let text = "", status = 0;
   const media = API + "?alt=media&supportsAllDrives=true&key=" + encodeURIComponent(C.key);
   try {
-    const r = await fetch(media, { headers: { Range: "bytes=0-1" } });
+    let r;
+    try { r = await fetchT(media, { headers: { Range: "bytes=0-1" } }, 15000); }
+    catch (x) { if (x.name !== "AbortError") throw x; r = null; }
+    if (!r) { text = "Google Drive didn't send any of this video within 15 seconds. That's on Google's side for this file right now (it can happen for a while after big uploads, or when a file is watched a lot)."; }
+    else {
     status = r.status;
     if (!r.ok) text = reason(r.status, await r.json().catch(() => ({})));
     else {
       let size = 0;
-      try { const m = await (await fetch(API + "?fields=size&supportsAllDrives=true&key=" + encodeURIComponent(C.key))).json(); size = Number(m.size) || 0; } catch (e) {}
+      try { const m = await (await fetchT(API + "?fields=size&supportsAllDrives=true&key=" + encodeURIComponent(C.key))).json(); size = Number(m.size) || 0; } catch (e) {}
       try {
         const d = describeMp4(await analyzeMp4(media, size));
         text = d.problems.length ? d.problems.join(" ") + " (" + d.parts.join(", ") + "; browser said: " + browserSaid + ")"
-          : "The file looks playable (" + d.parts.join(", ") + "), but the browser stopped with: " + browserSaid;
+          : "The file looks fine (" + d.parts.join(", ") + "), but the browser " + (kind === "stall" ? "got stuck: " : "stopped with: ") + browserSaid;
       } catch (e) {
-        text = e.status ? reason(e.status, (() => { try { return JSON.parse(e.body); } catch (x) { return {}; } })()) : "The browser stopped with: " + browserSaid;
+        text = e.kind === "norange" ? "Google sent the whole file instead of small pieces, so the browser can't jump to the video's index (it's at the end of this big file). Fix: re-save it with the index at the start (HandBrake: tick 'Web Optimized')."
+          : e.kind === "timeout" ? "Google Drive is answering very slowly for this file right now (" + browserSaid + ")."
+          : e.status ? reason(e.status, (() => { try { return JSON.parse(e.body); } catch (x) { return {}; } })()) : "The browser stopped with: " + browserSaid;
       }
+    }
     }
   } catch (e) { text = navigator.onLine === false ? "No internet connection." : "Google Drive couldn't be reached directly from this page."; }
   $("spin").hidden = true;
   if (status === 404) { showError(text); return; }
+  if (kind === "stall") { stallPanel(text); return; }
   useDrivePlayer(text);
-};
+}
+function stallPanel(text) {
+  $("spin").hidden = true;
+  $("err").innerHTML = "";
+  $("err").append(document.createTextNode("The video isn't starting. " + text), document.createElement("br"));
+  const mk = (label, fn, ghost) => { const b = document.createElement("button"); b.textContent = label; b.onclick = fn; b.style.margin = "12px 6px 0"; if (ghost) b.style.background = "rgba(255,255,255,.18)"; $("err").append(b); };
+  mk("Keep waiting", () => { $("err").hidden = true; failedOnce = false; stallShown = false; clickedAt = Date.now(); waitingSince = started ? Date.now() : 0; $("spin").hidden = false; }, true);
+  mk("Use Google Drive's player", () => { $("err").hidden = true; useDrivePlayer(text); });
+  $("err").hidden = false; $("bar").classList.remove("hide");
+}
 function showError(text) {
   $("err").innerHTML = "";
   $("err").append(document.createTextNode(text), document.createElement("br"));
