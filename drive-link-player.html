@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0f13">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Drive Player">
+<title>Drive Player</title>
+<style>
+  :root { --bg:#0e0f13; --panel:#171920; --line:#262934; --text:#eceef3; --mute:#8b90a0; --accent:#ff5a3c; --bad:#ff6b6b; color-scheme:dark; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; background:var(--bg); color:var(--text); }
+  body { font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; -webkit-tap-highlight-color:transparent;
+    padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  main { max-width:900px; margin:0 auto; padding:14px 16px 40px; }
+  h1 { font-size:20px; margin:4px 0 12px; display:flex; align-items:center; gap:10px; }
+  h1 span { display:grid; place-items:center; width:30px; height:30px; border-radius:8px; background:var(--accent); font-size:14px; }
+  form { display:flex; gap:8px; }
+  input { flex:1; min-width:0; font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px 14px; outline:none; }
+  input:focus { border-color:var(--accent); }
+  button { font:inherit; border:0; border-radius:12px; padding:12px 16px; cursor:pointer; background:var(--accent); color:#fff; flex:none; }
+  .ghost { background:var(--panel); color:var(--text); border:1px solid var(--line); }
+  .small { padding:6px 10px; font-size:14px; }
+  .row { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; }
+  .error { color:var(--bad); margin:8px 0 0; min-height:1px; }
+  .player { margin:14px -16px 0; background:#000; aspect-ratio:16/9; max-height:78vh; }
+  @media (min-width:700px) { .player { margin:14px 0 0; border-radius:14px; overflow:hidden; } }
+  .player iframe { width:100%; height:100%; border:0; display:block; }
+  .hint { color:var(--mute); font-size:13px; }
+  h2 { font-size:15px; color:var(--mute); margin:22px 0 8px; }
+  ul { list-style:none; margin:0; padding:0; display:grid; gap:8px; }
+  li { display:flex; align-items:center; gap:8px; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:8px 8px 8px 12px; }
+  li a { flex:1; min-width:0; color:var(--text); text-decoration:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  li.on { border-color:var(--accent); }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1><span>▶</span> Drive Player</h1>
+  <form id="f" novalidate>
+    <input id="u" type="url" inputmode="url" placeholder="Paste a Google Drive video link" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go">
+    <button>Play</button>
+  </form>
+  <div class="row">
+    <button class="ghost small" id="paste" type="button">Paste from clipboard</button>
+  </div>
+  <p class="error" id="err"></p>
+
+  <div class="player" id="player" hidden></div>
+  <div class="row" id="tools" hidden>
+    <input id="name" placeholder="Name this video (optional)" style="padding:8px 12px;font-size:14px">
+    <a class="ghost small" id="dl" target="_blank" rel="noopener" style="text-decoration:none;border-radius:12px;display:inline-flex;align-items:center;padding:8px 12px;font-size:14px;color:var(--text)">⬇ Download (original)</a>
+  </div>
+
+  <section id="recentBox" hidden>
+    <h2>Recent</h2>
+    <ul id="recent"></ul>
+  </section>
+
+  <p class="hint" style="margin-top:24px">The video must be shared in Google Drive as <b>"Anyone with the link"</b>
+    (in Drive: ⋮ › Share › General access › Anyone with the link › Copy link). Download saves the original file. For big files Google first says it can't scan for viruses: tap <b>Download anyway</b>. Recent videos are saved on this device only.</p>
+</main>
+<script>
+"use strict";
+const KEY = "drivePlayer.recent";
+const $ = (id) => document.getElementById(id);
+let current = null;
+
+// Works with links like .../file/d/<ID>/view, ...open?id=<ID>, ...uc?id=<ID>, or a bare ID.
+function getId(text) {
+  const s = (text || "").trim();
+  const m = s.match(/\/file\/d\/([\w-]{10,})/) || s.match(/[?&]id=([\w-]{10,})/) || s.match(/\/d\/([\w-]{10,})/) || s.match(/^([\w-]{20,})$/);
+  return m ? m[1] : null;
+}
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };
+const save = (list) => localStorage.setItem(KEY, JSON.stringify(list.slice(0, 50)));
+
+function play(id) {
+  current = id;
+  $("err").textContent = "";
+  $("player").innerHTML = `<iframe src="https://drive.google.com/file/d/${encodeURIComponent(id)}/preview" allow="autoplay; fullscreen; encrypted-media" allowfullscreen></iframe>`;
+  $("player").hidden = false; $("tools").hidden = false;
+  $("dl").href = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(id)}`;
+  const list = load();
+  const old = list.find((x) => x.id === id);
+  $("name").value = old ? old.name : "";
+  save([{ id, name: old ? old.name : "" }, ...list.filter((x) => x.id !== id)]);
+  history.replaceState(null, "", "#" + id); // so the address can be bookmarked
+  renderRecent();
+  $("player").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function renderRecent() {
+  const list = load();
+  $("recentBox").hidden = !list.length;
+  $("recent").innerHTML = "";
+  list.forEach((x, i) => {
+    const li = document.createElement("li");
+    if (x.id === current) li.className = "on";
+    const a = document.createElement("a");
+    a.href = "#" + x.id; a.textContent = x.name || "Video " + (list.length - i);
+    a.onclick = (e) => { e.preventDefault(); play(x.id); };
+    const del = document.createElement("button");
+    del.className = "ghost small"; del.textContent = "✕"; del.title = "Remove";
+    del.onclick = () => { save(load().filter((y) => y.id !== x.id)); renderRecent(); };
+    li.append(a, del); $("recent").append(li);
+  });
+}
+
+$("f").onsubmit = (e) => {
+  e.preventDefault();
+  const id = getId($("u").value);
+  if (!id) { $("err").textContent = "That doesn't look like a Google Drive video link."; return; }
+  $("u").value = ""; $("u").blur(); play(id);
+};
+$("paste").onclick = async () => {
+  try { $("u").value = await navigator.clipboard.readText(); $("f").requestSubmit(); }
+  catch { $("err").textContent = "Couldn't read the clipboard. Long-press the box and choose Paste."; }
+};
+$("name").oninput = () => {
+  save(load().map((x) => x.id === current ? { ...x, name: $("name").value.trim() } : x)); renderRecent();
+};
+
+renderRecent();
+const start = getId(decodeURIComponent(location.hash.slice(1)));
+if (start) play(start);
+</script>
+</body>
+</html>
