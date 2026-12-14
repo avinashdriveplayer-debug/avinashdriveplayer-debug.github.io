@@ -50,6 +50,7 @@
       <input type="url" id="link" placeholder="https://drive.google.com/file/d/…/view" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
     <div class="row">
       <button class="ghost small" id="check" type="button">Check link &amp; fill title</button>
+      <button class="ghost small" id="raw" type="button">Test: open the raw video</button>
     </div>
     <p class="msg" id="linkMsg"></p>
 
@@ -272,6 +273,12 @@ function explain(status, body) {
   return `Google said: ${text || "error " + status}`;
 }
 
+$("raw").onclick = () => {
+  const id = driveId($("link").value), key = $("key").value.trim();
+  if (!id || !key) return msg("linkMsg", "Enter the API key and the Drive link first.", "bad");
+  window.open(`https://www.googleapis.com/drive/v3/files/${id}?alt=media&key=${encodeURIComponent(key)}`, "_blank");
+  msg("linkMsg", "A new tab opened with the raw video from Google. If the video plays there, Drive is fine. If you see an error text or a warning page, that's what Google is sending instead of the video: send a screenshot of it.");
+};
 $("check").onclick = async () => {
   const id = driveId($("link").value), key = $("key").value.trim();
   if (!id) return msg("linkMsg", "That doesn't look like a Google Drive link.", "bad");
@@ -284,7 +291,13 @@ $("check").onclick = async () => {
     if (!/^video\//.test(body.mimeType || "")) return msg("linkMsg", `This file is "${body.mimeType}", not a video.`, "bad");
     let media;
     try { media = await fetchT(`https://www.googleapis.com/drive/v3/files/${id}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(key)}`, { headers: { Range: "bytes=0-1" } }, 15000); }
-    catch (e) { return msg("linkMsg", `Found "${body.name}", but Google Drive didn't send any of the video within 15 seconds. That's on Google's side for this file right now; try again later.`, "bad"); }
+    catch (e) {
+      if (e.name === "AbortError") return msg("linkMsg", `Found "${body.name}", but Google Drive didn't send any of the video within 15 seconds. That's on Google's side for this file right now; try again later.`, "bad");
+      let extra = "";
+      try { const c = await (await fetch(`https://www.googleapis.com/drive/v3/files/${id}?fields=capabilities(canDownload),copyRequiresWriterPermission&key=${encodeURIComponent(key)}`)).json();
+        if (c.copyRequiresWriterPermission || c.capabilities?.canDownload === false) extra = " Downloading is turned off for this file in Drive's share settings; turn it on."; } catch {}
+      return msg("linkMsg", `Found "${body.name}", but Google answered with a block/warning page instead of the video, so it can't be streamed directly right now.${extra} Tap "Test: open the raw video" to see what Google sends.`, "bad");
+    }
     if (!media.ok) return msg("linkMsg", "Found the file, but streaming was refused. " + explain(media.status, await media.json().catch(() => ({}))), "bad");
     msg("linkMsg", "Found it. Checking the video format…");
     let fmtInfo = "", problems = [];
@@ -521,7 +534,17 @@ async function diagnose(kind) {
       }
     }
     }
-  } catch (e) { text = navigator.onLine === false ? "No internet connection." : "Google Drive couldn't be reached directly from this page."; }
+  } catch (e) {
+    if (navigator.onLine === false) text = "No internet connection.";
+    else {
+      text = "Google Drive answered with something other than the video (a block or warning page instead of the file), so it isn't letting this video be streamed directly right now.";
+      try {
+        const m = await (await fetchT(API + "?fields=capabilities(canDownload),copyRequiresWriterPermission&supportsAllDrives=true&key=" + encodeURIComponent(C.key))).json();
+        if (m.copyRequiresWriterPermission || (m.capabilities && m.capabilities.canDownload === false))
+          text = "Downloading is turned off for this file in Google Drive (Share › ⚙ › 'Viewers and commenters can see the option to download' is unticked), so it can't be streamed directly. Tick that option.";
+      } catch (x) {}
+    }
+  }
   $("spin").hidden = true;
   if (status === 404) { showError(text); return; }
   if (kind === "stall") { stallPanel(text); return; }
