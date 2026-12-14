@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0f13">
+<title>Video Page Maker</title>
+<style>
+  :root { --bg:#0e0f13; --panel:#171920; --line:#262934; --text:#eceef3; --mute:#8b90a0; --accent:#ff5a3c; --bad:#ff6b6b; --ok:#3ccf8e; color-scheme:dark; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; background:var(--bg); color:var(--text); }
+  body { font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; -webkit-tap-highlight-color:transparent;
+    padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  main { max-width:640px; margin:0 auto; padding:14px 16px 48px; }
+  h1 { font-size:20px; margin:4px 0 14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:16px; margin-bottom:14px; display:grid; gap:12px; }
+  label { display:grid; gap:6px; font-size:14px; color:var(--mute); }
+  input[type=text], input[type=url], input[type=password] { width:100%; font:inherit; color:var(--text); background:#0b0c10; border:1px solid var(--line); border-radius:12px; padding:11px 14px; outline:none; }
+  input:focus { border-color:var(--accent); }
+  input[type=file] { color:var(--text); font:inherit; font-size:14px; }
+  button { font:inherit; border:0; border-radius:12px; padding:11px 16px; cursor:pointer; background:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; }
+  .ghost { background:var(--panel); color:var(--text); border:1px solid var(--line); }
+  .small { padding:7px 12px; font-size:14px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .hint { color:var(--mute); font-size:13px; margin:0; }
+  .msg { font-size:14px; margin:0; min-height:1px; }
+  .msg.bad { color:var(--bad); } .msg.ok { color:var(--ok); }
+  .preview { position:relative; aspect-ratio:16/9; border-radius:12px; overflow:hidden; background:#000 center/cover no-repeat; }
+  .preview .t { position:absolute; left:0; right:0; bottom:0; padding:28px 14px 12px; font-weight:700; font-size:18px;
+    background:linear-gradient(transparent, rgba(0,0,0,.8)); }
+  .preview .p { position:absolute; inset:0; display:grid; place-items:center; }
+  .preview .p i { width:64px; height:64px; border-radius:50%; background:rgba(255,90,60,.92); display:grid; place-items:center; font-style:normal; font-size:26px; padding-left:5px; }
+  details summary { cursor:pointer; color:var(--mute); font-size:14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Video Page Maker</h1>
+
+  <div class="card">
+    <label>Google API key (saved on this device only)
+      <input type="password" id="key" placeholder="AIza…" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <p class="hint">Don't have one yet? See the README, "Get your API key" (about 5 minutes, free).</p>
+  </div>
+
+  <div class="card">
+    <label>Google Drive link of the video
+      <input type="url" id="link" placeholder="https://drive.google.com/file/d/…/view" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <div class="row">
+      <button class="ghost small" id="check" type="button">Check link &amp; fill title</button>
+    </div>
+    <p class="msg" id="linkMsg"></p>
+
+    <label>Title
+      <input type="text" id="title" placeholder="My video"></label>
+
+    <label>Thumbnail image: pick a picture…
+      <input type="file" id="thumbFile" accept="image/*"></label>
+    <label>…or paste an image link
+      <input type="url" id="thumbUrl" placeholder="https://… (.jpg / .png)" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <p class="hint">No picture? The page uses Google Drive's own thumbnail of the video.</p>
+  </div>
+
+  <div class="card">
+    <div class="hint">Preview of the opening screen</div>
+    <div class="preview" id="pv"><div class="p"><i>▶</i></div><div class="t" id="pvTitle">My video</div></div>
+    <div class="row">
+      <button id="make" type="button">⬇ Create player file</button>
+      <button class="ghost" id="test" type="button">Try it</button>
+    </div>
+    <p class="msg" id="makeMsg"></p>
+  </div>
+
+  <details>
+    <summary>How do I use the file?</summary>
+    <p class="hint">Upload the downloaded .html file to your website (for example your GitHub Pages repository) and open its address on your phone.
+    The video must be shared in Google Drive as "Anyone with the link". The README has the full steps.</p>
+  </details>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const KEY_LS = "videoPageMaker.apiKey";
+let thumbData = ""; // data: URI of an uploaded picture
+
+$("key").value = localStorage.getItem(KEY_LS) || "";
+$("key").oninput = () => localStorage.setItem(KEY_LS, $("key").value.trim());
+
+function driveId(text) {
+  const s = (text || "").trim();
+  const m = s.match(/\/file\/d\/([\w-]{10,})/) || s.match(/[?&]id=([\w-]{10,})/) || s.match(/\/d\/([\w-]{10,})/) || s.match(/^([\w-]{20,})$/);
+  return m ? m[1] : null;
+}
+function msg(el, text, kind) { $(el).textContent = text; $(el).className = "msg " + (kind || ""); }
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function thumbSrc() {
+  const id = driveId($("link").value);
+  return thumbData || $("thumbUrl").value.trim() || (id ? `https://drive.google.com/thumbnail?id=${id}&sz=w1280` : "");
+}
+function updatePreview() {
+  $("pvTitle").textContent = $("title").value.trim() || "My video";
+  const t = thumbSrc();
+  $("pv").style.backgroundImage = t ? `url("${t.replace(/"/g, "%22")}")` : "none";
+}
+["title", "thumbUrl", "link"].forEach((id) => $(id).addEventListener("input", updatePreview));
+
+// Picture upload: shrink to max 1280 px wide JPEG so the page stays small.
+$("thumbFile").onchange = () => {
+  const f = $("thumbFile").files[0];
+  if (!f) { thumbData = ""; updatePreview(); return; }
+  const img = new Image();
+  img.onload = () => {
+    const scale = Math.min(1, 1280 / img.naturalWidth);
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    thumbData = c.toDataURL("image/jpeg", 0.82);
+    URL.revokeObjectURL(img.src);
+    $("thumbUrl").value = "";
+    updatePreview();
+  };
+  img.onerror = () => msg("makeMsg", "Couldn't read that picture.", "bad");
+  img.src = URL.createObjectURL(f);
+};
+
+// Explain Drive API errors in plain words.
+function explain(status, body) {
+  const reason = body?.error?.errors?.[0]?.reason || body?.error?.status || "";
+  const text = body?.error?.message || "";
+  if (status === 400 && /key/i.test(text + reason)) return "The API key isn't valid. Copy it again from Google Cloud.";
+  if (status === 403 && /referer|referrer/i.test(text)) return "The API key doesn't allow this website. Add this site's address under the key's 'Website restrictions'.";
+  if (status === 403 && /not been used|disabled|SERVICE_DISABLED/i.test(text + reason)) return "The Google Drive API isn't turned on for your key's project. Enable it in Google Cloud.";
+  if (status === 403 && /API_KEY_SERVICE_BLOCKED|blocked/i.test(text + reason)) return "The API key isn't allowed to use the Google Drive API. Add 'Google Drive API' under the key's 'API restrictions'.";
+  if (status === 404) return "Video not found. Share it in Drive as 'Anyone with the link' and check the link.";
+  return `Google said: ${text || "error " + status}`;
+}
+
+$("check").onclick = async () => {
+  const id = driveId($("link").value), key = $("key").value.trim();
+  if (!id) return msg("linkMsg", "That doesn't look like a Google Drive link.", "bad");
+  if (!key) return msg("linkMsg", "Enter your API key first.", "bad");
+  msg("linkMsg", "Checking…");
+  try {
+    const r = await fetch(`https://www.googleapis.com/drive/v3/files/${id}?fields=name,mimeType,size,videoMediaMetadata&supportsAllDrives=true&key=${encodeURIComponent(key)}`);
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) return msg("linkMsg", explain(r.status, body), "bad");
+    if (!/^video\//.test(body.mimeType || "")) return msg("linkMsg", `This file is "${body.mimeType}", not a video.`, "bad");
+    if (!$("title").value.trim()) $("title").value = body.name.replace(/\.[^.]{2,4}$/, "");
+    const gb = body.size ? ` · ${(body.size / 1e9).toFixed(2)} GB` : "";
+    const ms = body.videoMediaMetadata?.durationMillis;
+    const dur = ms ? ` · ${Math.floor(ms / 3600000)}h ${Math.floor(ms / 60000) % 60}m` : "";
+    msg("linkMsg", `✓ Found "${body.name}"${gb}${dur}`, "ok");
+    updatePreview();
+  } catch {
+    msg("linkMsg", "Couldn't reach Google. Check your internet connection.", "bad");
+  }
+};
+
+function build() {
+  const id = driveId($("link").value), key = $("key").value.trim();
+  if (!key) { msg("makeMsg", "Enter your API key first.", "bad"); return null; }
+  if (!id) { msg("makeMsg", "Paste a Google Drive video link first.", "bad"); return null; }
+  const title = $("title").value.trim() || "Video";
+  return { title, html: playerHtml({ id, key, title, thumb: thumbSrc() }) };
+}
+function fileName(title) {
+  return (title.normalize("NFKD").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase() || "video") + ".html";
+}
+
+$("make").onclick = () => {
+  const b = build(); if (!b) return;
+  const url = URL.createObjectURL(new Blob([b.html], { type: "text/html" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: fileName(b.title) });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  msg("makeMsg", `✓ Saved "${fileName(b.title)}". Upload it to your website to watch it on your phone.`, "ok");
+};
+$("test").onclick = () => {
+  const b = build(); if (!b) return;
+  const w = window.open(URL.createObjectURL(new Blob([b.html], { type: "text/html" })), "_blank");
+  if (!w) msg("makeMsg", "Your browser blocked the new tab. Allow pop-ups for this page.", "bad");
+};
+
+// ---------- the generated player page ----------
+function playerHtml({ id, key, title, thumb }) {
+  const cfg = JSON.stringify({ id, key, title }).replace(/</g, "\\u003c");
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="${esc(title)}">
+<title>${esc(title)}</title>
+<style>
+  * { box-sizing:border-box; margin:0; }
+  html,body { height:100%; background:#000; color:#fff; overflow:hidden; }
+  body { font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; -webkit-tap-highlight-color:transparent; -webkit-user-select:none; user-select:none; }
+  #stage { position:fixed; inset:0; background:#000; }
+  #cover { position:absolute; inset:0; background:#000 center/cover no-repeat; cursor:pointer; border:0; padding:0; width:100%; color:#fff; font:inherit; }
+  #cover .shade { position:absolute; inset:0; background:linear-gradient(rgba(0,0,0,.15), rgba(0,0,0,.25) 55%, rgba(0,0,0,.85)); }
+  #cover .play { position:absolute; inset:0; display:grid; place-items:center; }
+  #cover .play i { width:84px; height:84px; border-radius:50%; background:rgba(255,90,60,.95); display:grid; place-items:center; font-style:normal; font-size:34px; padding-left:6px; box-shadow:0 6px 30px rgba(0,0,0,.5); }
+  #cover h1 { position:absolute; left:0; right:0; bottom:0; padding:0 20px calc(22px + env(safe-area-inset-bottom)); font-size:clamp(20px, 4.5vw, 34px); text-align:left; text-shadow:0 2px 10px rgba(0,0,0,.6); }
+  video { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:#000; }
+  #bar { position:absolute; left:0; right:0; bottom:0; display:flex; justify-content:center; gap:14px; flex-wrap:wrap; align-items:center;
+    padding:30px 16px calc(18px + env(safe-area-inset-bottom)); background:linear-gradient(transparent, rgba(0,0,0,.75)); transition:opacity .3s; }
+  #bar.hide { opacity:0; pointer-events:none; }
+  #bar button, #bar a { font:inherit; font-size:15px; color:#fff; text-decoration:none; border:0; cursor:pointer; background:rgba(255,255,255,.16);
+    -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); border-radius:999px; padding:12px 18px; min-width:64px; text-align:center; }
+  #time { position:absolute; top:calc(12px + env(safe-area-inset-top)); right:14px; font-size:13px; background:rgba(0,0,0,.5); padding:4px 10px; border-radius:999px; transition:opacity .3s; }
+  #time.hide { opacity:0; }
+  #big { position:absolute; inset:0; display:grid; place-items:center; pointer-events:none; }
+  #big i { width:76px; height:76px; border-radius:50%; background:rgba(0,0,0,.55); display:grid; place-items:center; font-style:normal; font-size:30px; }
+  #spin { position:absolute; inset:0; display:grid; place-items:center; pointer-events:none; }
+  #spin i { width:46px; height:46px; border:4px solid rgba(255,255,255,.25); border-top-color:#fff; border-radius:50%; animation:r 1s linear infinite; }
+  @keyframes r { to { transform:rotate(360deg); } }
+  #err { position:absolute; left:16px; right:16px; top:50%; transform:translateY(-50%); background:rgba(20,20,24,.95); border:1px solid #3a2a2a;
+    border-radius:14px; padding:16px; text-align:center; font-size:15px; }
+  #err button { margin-top:12px; font:inherit; border:0; border-radius:10px; padding:10px 16px; background:#ff5a3c; color:#fff; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <button id="cover" style="background-image:url(&quot;${esc(String(thumb).replace(/"/g, "%22"))}&quot;)" aria-label="Play">
+    <span class="shade"></span><span class="play"><i>▶</i></span><h1>${esc(title)}</h1>
+  </button>
+  <video id="v" playsinline webkit-playsinline preload="none" hidden></video>
+  <div id="spin" hidden><i></i></div>
+  <div id="big" hidden><i>▶</i></div>
+  <div id="time" class="hide" hidden></div>
+  <div id="bar" hidden>
+    <button id="back" aria-label="Back 10 seconds">⟲ 10</button>
+    <button id="fwd" aria-label="Forward 10 seconds">10 ⟳</button>
+    <button id="mute" aria-label="Mute">🔊</button>
+    <a id="dl" target="_blank" rel="noopener" aria-label="Download">⬇ Download</a>
+  </div>
+  <div id="err" hidden></div>
+</div>
+<script>
+"use strict";
+const C = ${cfg};
+const $ = (id) => document.getElementById(id);
+const v = $("v"), stage = $("stage"), POS = "vp.pos." + C.id;
+const API = "https://www.googleapis.com/drive/v3/files/" + C.id;
+$("dl").href = "https://drive.google.com/uc?export=download&id=" + C.id;
+
+const fmt = (s) => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, "0"); return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + x; };
+
+// Controls appear on tap and fade after 3 seconds while playing.
+let hideTimer;
+function showUi() {
+  $("bar").classList.remove("hide"); $("time").classList.remove("hide");
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => { if (!v.paused) { $("bar").classList.add("hide"); $("time").classList.add("hide"); } }, 3000);
+}
+
+function goFullscreen() {
+  const el = document.documentElement;
+  const req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (req) {
+    Promise.resolve(req.call(el)).then(() => { try { screen.orientation.lock("landscape").catch(() => {}); } catch (e) {} }).catch(() => {});
+  }
+  // iPhone has no page fullscreen: the page already fills the screen
+  // (add it to the Home Screen to also hide Safari's bars).
+}
+
+$("cover").onclick = () => {
+  $("cover").hidden = true;
+  v.hidden = false; $("bar").hidden = false; $("time").hidden = false; $("spin").hidden = false;
+  goFullscreen();
+  v.src = API + "?alt=media&supportsAllDrives=true&key=" + encodeURIComponent(C.key);
+  const saved = Number(localStorage.getItem(POS)) || 0;
+  if (saved > 5) v.addEventListener("loadedmetadata", () => { if (saved < v.duration - 10) v.currentTime = saved; }, { once: true });
+  v.play().catch(() => { $("spin").hidden = true; $("big").hidden = false; });
+  showUi();
+};
+
+// Tap the video: play / pause.
+v.onclick = () => { if (v.paused) v.play().catch(() => {}); else v.pause(); showUi(); };
+v.onplay = () => { $("big").hidden = true; showUi(); };
+v.onpause = () => { $("big").hidden = false; showUi(); save(); };
+v.onwaiting = () => { $("spin").hidden = false; };
+v.onplaying = v.oncanplay = () => { $("spin").hidden = true; };
+v.ontimeupdate = () => {
+  $("time").textContent = fmt(v.currentTime) + (v.duration ? " / " + fmt(v.duration) : "");
+  if (Math.floor(v.currentTime) % 5 === 0) save();
+};
+v.onended = () => { localStorage.removeItem(POS); };
+function save() { if (v.currentTime > 5 && v.duration && v.currentTime < v.duration - 10) localStorage.setItem(POS, String(Math.floor(v.currentTime))); }
+document.addEventListener("visibilitychange", save);
+
+$("back").onclick = (e) => { e.stopPropagation(); v.currentTime = Math.max(0, v.currentTime - 10); showUi(); };
+$("fwd").onclick = (e) => { e.stopPropagation(); v.currentTime = Math.min((v.duration || 1e9) - 0.5, v.currentTime + 10); showUi(); };
+$("mute").onclick = (e) => { e.stopPropagation(); v.muted = !v.muted; $("mute").textContent = v.muted ? "🔇" : "🔊"; showUi(); };
+stage.addEventListener("mousemove", () => { if (!$("bar").hidden) showUi(); });
+
+// Clear error messages instead of a black screen.
+v.onerror = async () => {
+  $("spin").hidden = true;
+  let text = "This video couldn't be played.";
+  try {
+    const r = await fetch(API + "?fields=mimeType&supportsAllDrives=true&key=" + encodeURIComponent(C.key));
+    const b = await r.json().catch(() => ({}));
+    const m = (b.error && b.error.message) || "";
+    if (r.ok) text = "This phone/browser can't play this video format (" + b.mimeType + "). MP4 works everywhere. You can still download it.";
+    else if (r.status === 404) text = "Video not found. In Google Drive, share it as \\"Anyone with the link\\".";
+    else if (r.status === 400) text = "The API key in this page isn't valid.";
+    else if (/referer|referrer/i.test(m)) text = "The API key doesn't allow this website. Add this site's address to the key's website restrictions.";
+    else if (r.status === 403) text = "Google refused: " + m;
+  } catch (e) { text = "Couldn't reach Google Drive. Check your internet connection."; }
+  $("err").innerHTML = "";
+  $("err").append(document.createTextNode(text), document.createElement("br"));
+  const b = document.createElement("button"); b.textContent = "Try again"; b.onclick = () => location.reload();
+  $("err").append(b); $("err").hidden = false; $("bar").classList.remove("hide");
+};
+<\/script>
+</body>
+</html>
+`;
+}
+updatePreview();
+</script>
+</body>
+</html>
