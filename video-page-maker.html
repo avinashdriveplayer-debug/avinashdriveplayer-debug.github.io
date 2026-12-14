@@ -32,6 +32,10 @@
   .preview .p { position:absolute; inset:0; display:grid; place-items:center; }
   .preview .p i { width:64px; height:64px; border-radius:50%; background:rgba(255,90,60,.92); display:grid; place-items:center; font-style:normal; font-size:26px; padding-left:5px; }
   details summary { cursor:pointer; color:var(--mute); font-size:14px; }
+  .seg { display:flex; gap:6px; background:#0b0c10; border:1px solid var(--line); border-radius:14px; padding:4px; }
+  .seg button { flex:1; background:transparent; color:var(--mute); padding:9px 10px; font-size:15px; }
+  .seg button.on { background:var(--accent); color:#fff; }
+  body.mode-url .drive-only, body.mode-drive .url-only { display:none !important; }
 </style>
 </head>
 <body>
@@ -39,6 +43,14 @@
   <h1>Video Page Maker</h1>
 
   <div class="card">
+    <div class="hint">Where is the video?</div>
+    <div class="seg" role="tablist">
+      <button type="button" id="srcUrl">My own server (direct link)</button>
+      <button type="button" id="srcDrive">Google Drive</button>
+    </div>
+  </div>
+
+  <div class="card drive-only">
     <label>Google API key (optional, saved on this device only)
       <input type="password" id="key" placeholder="AIza…" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
     <p class="hint">Without a key, the page plays with Google Drive's own player (works anywhere, also as a file on your computer).
@@ -46,6 +58,7 @@
   </div>
 
   <div class="card">
+    <div class="drive-only" style="display:grid;gap:12px">
     <label>Google Drive link of the video
       <input type="url" id="link" placeholder="https://drive.google.com/file/d/…/view" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
     <div class="row">
@@ -53,6 +66,18 @@
       <button class="ghost small" id="raw" type="button">Test: open the raw video</button>
     </div>
     <p class="msg" id="linkMsg"></p>
+    </div>
+
+    <div class="url-only" style="display:grid;gap:12px">
+    <label>Video link on your server
+      <input type="url" id="vurl" placeholder="https://yourname.duckdns.org/videos/my-video.mp4" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <div class="row">
+      <button class="ghost small" id="checkUrl" type="button">Check link &amp; fill title</button>
+      <button class="ghost small" id="openUrl" type="button">Test: open the video</button>
+      <button class="ghost small" id="grab" type="button">Use a frame as thumbnail</button>
+    </div>
+    <p class="msg" id="urlMsg"></p>
+    </div>
 
     <label>Title
       <input type="text" id="title" placeholder="My video"></label>
@@ -61,7 +86,8 @@
       <input type="file" id="thumbFile" accept="image/*"></label>
     <label>…or paste an image link
       <input type="url" id="thumbUrl" placeholder="https://… (.jpg / .png)" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-    <p class="hint">No picture? The page uses Google Drive's own thumbnail of the video.</p>
+    <p class="hint drive-only">No picture? The page uses Google Drive's own thumbnail of the video.</p>
+    <p class="hint url-only">No picture? Tap "Use a frame as thumbnail" above, or the page shows a plain black cover with the title.</p>
   </div>
 
   <div class="card">
@@ -76,8 +102,8 @@
 
   <details>
     <summary>How do I use the file?</summary>
-    <p class="hint">Upload the downloaded .html file to your website (for example your GitHub Pages repository) and open its address on your phone.
-    The video must be shared in Google Drive as "Anyone with the link". The README has the full steps.</p>
+    <p class="hint">Upload the downloaded .html file to your website (your GitHub Pages repository, or the <code>pages</code> folder on your own server) and open its address on your phone.
+    Drive videos must be shared as "Anyone with the link". The README and the Oracle guide have the full steps.</p>
   </details>
 </main>
 
@@ -216,8 +242,17 @@ function describeMp4(a) {
 }
 
 const $ = (id) => document.getElementById(id);
-const KEY_LS = "videoPageMaker.apiKey";
+const KEY_LS = "videoPageMaker.apiKey", MODE_LS = "videoPageMaker.mode";
 let thumbData = ""; // data: URI of an uploaded picture
+let mode = localStorage.getItem(MODE_LS) === "drive" ? "drive" : "url";
+function setMode(m) {
+  mode = m; localStorage.setItem(MODE_LS, m);
+  document.body.className = "mode-" + m;
+  $("srcUrl").classList.toggle("on", m === "url"); $("srcDrive").classList.toggle("on", m === "drive");
+  updatePreview();
+}
+$("srcUrl").onclick = () => setMode("url");
+$("srcDrive").onclick = () => setMode("drive");
 
 $("key").value = localStorage.getItem(KEY_LS) || "";
 $("key").oninput = () => localStorage.setItem(KEY_LS, $("key").value.trim());
@@ -231,7 +266,7 @@ function msg(el, text, kind) { $(el).textContent = text; $(el).className = "msg 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 function thumbSrc() {
-  const id = driveId($("link").value);
+  const id = mode === "drive" ? driveId($("link").value) : null;
   return thumbData || $("thumbUrl").value.trim() || (id ? `https://drive.google.com/thumbnail?id=${id}&sz=w1280` : "");
 }
 function updatePreview() {
@@ -239,7 +274,7 @@ function updatePreview() {
   const t = thumbSrc();
   $("pv").style.backgroundImage = t ? `url("${t.replace(/"/g, "%22")}")` : "none";
 }
-["title", "thumbUrl", "link"].forEach((id) => $(id).addEventListener("input", updatePreview));
+["title", "thumbUrl", "link", "vurl"].forEach((id) => $(id).addEventListener("input", updatePreview));
 
 // Picture upload: shrink to max 1280 px wide JPEG so the page stays small.
 $("thumbFile").onchange = () => {
@@ -272,6 +307,90 @@ function explain(status, body) {
   if (status === 404) return "Video not found. Share it in Drive as 'Anyone with the link' and check the link.";
   return `Google said: ${text || "error " + status}`;
 }
+
+// ---------- direct link (your own server) ----------
+function directUrl() {
+  const s = $("vurl").value.trim();
+  try { const u = new URL(s); return /^https?:$/.test(u.protocol) ? u.href : null; } catch { return null; }
+}
+function httpWarning(u) {
+  return location.protocol === "https:" && u.startsWith("http:")
+    ? " Note: this link starts with http://. Pages on an https:// site (like GitHub Pages) can't play http:// videos on most phones. Set up HTTPS (guide step 7) and use https://." : "";
+}
+$("openUrl").onclick = () => {
+  const u = directUrl();
+  if (!u) return msg("urlMsg", "Paste the full video link first (starting with https://).", "bad");
+  window.open(u, "_blank");
+  msg("urlMsg", "A new tab opened with the video straight from your server. If it plays there, the server is fine.");
+};
+$("checkUrl").onclick = async () => {
+  const u = directUrl();
+  if (!u) return msg("urlMsg", "That doesn't look like a full web link. It should start with https://", "bad");
+  msg("urlMsg", "Checking…");
+  let r;
+  try { r = await fetchT(u, { headers: { Range: "bytes=0-1" } }, 15000); }
+  catch (e) {
+    if (e.name === "AbortError") return msg("urlMsg", "Your server didn't answer within 15 seconds. Is the VM running, and are ports 80/443 open (guide steps 4 and 5)?" + httpWarning(u), "bad");
+    return msg("urlMsg", "Couldn't read the video from here. Either the address is wrong, the server is off, or the server isn't sending the 'Access-Control-Allow-Origin' header (use the Caddyfile from the guide, step 8). Tap \"Test: open the video\" to see if the link itself works." + httpWarning(u), "bad");
+  }
+  if (r.status === 404) return msg("urlMsg", "The server is reachable, but there's no file at that address. Check the file name: on the server, capital letters and spaces matter.", "bad");
+  if (r.status === 401 || r.status === 403) return msg("urlMsg", "The server refused access (" + r.status + "). Check the file's permissions (guide step 9: sudo chmod -R a+rX /srv/media).", "bad");
+  if (!r.ok) return msg("urlMsg", "The server answered with error " + r.status + ".", "bad");
+  const type = r.headers.get("content-type") || "";
+  if (/text\/html/i.test(type)) return msg("urlMsg", "That link opens a web page, not a video file. Use the address that ends in .mp4", "bad");
+  const cr = r.headers.get("content-range") || "";
+  const size = Number((cr.match(/\/(\d+)$/) || [])[1]) || Number(r.headers.get("content-length")) || 0;
+  const noRange = r.status !== 206;
+  try { r.body && r.body.cancel(); } catch {}
+  let fmtInfo = "", problems = [];
+  if (noRange) problems.push("The server doesn't support jumping inside the file (no range requests), so skipping and long videos won't work well. Caddy and nginx support it by default.");
+  else {
+    msg("urlMsg", "Found it. Checking the video format…");
+    try {
+      const d = describeMp4(await analyzeMp4(u, size));
+      fmtInfo = d.parts.length ? " · " + d.parts.join(" · ") : ""; problems = d.problems;
+      if (d.parts.includes("index at the end of the file")) fmtInfo += " (tip: HandBrake's 'Web Optimized' puts it at the start, so the video starts faster)";
+    } catch (e) { fmtInfo = " · (couldn't read the format details)"; }
+  }
+  if (!$("title").value.trim()) {
+    const name = decodeURIComponent(new URL(u).pathname.split("/").pop() || "");
+    $("title").value = name.replace(/\.[^.]{2,4}$/, "").replace(/[_]+/g, " ");
+  }
+  const gb = size ? (size >= 1e9 ? ` · ${(size / 1e9).toFixed(2)} GB` : ` · ${Math.round(size / 1e6)} MB`) : "";
+  const warn = httpWarning(u);
+  if (problems.length) msg("urlMsg", `⚠ Found the file${gb}${fmtInfo}. ${problems.join(" ")} To fix it, convert it with HandBrake (guide, "Shrink your videos").${warn}`, "bad");
+  else msg("urlMsg", `✓ Found the file${gb}${fmtInfo}. This browser can play it.${warn}`, warn ? "bad" : "ok");
+  updatePreview();
+};
+// Takes a picture from the video (needs the server's CORS header, which the guide's Caddyfile sends).
+$("grab").onclick = () => {
+  const u = directUrl();
+  if (!u) return msg("urlMsg", "Paste the video link first.", "bad");
+  msg("urlMsg", "Taking a picture from the video…");
+  const vid = document.createElement("video");
+  vid.crossOrigin = "anonymous"; vid.muted = true; vid.preload = "auto"; vid.playsInline = true;
+  let done = false;
+  const fail = (t) => { if (done) return; done = true; vid.removeAttribute("src"); vid.load(); msg("urlMsg", t, "bad"); };
+  const timer = setTimeout(() => fail("The video didn't load within 30 seconds, so no picture was taken."), 30000);
+  let target = -1;
+  vid.onloadedmetadata = () => { target = Math.min(60, (vid.duration || 20) * 0.1); vid.currentTime = target; };
+  vid.onseeked = () => {
+    if (done || target < 0 || vid.currentTime < target - 1) return;
+    try {
+      const scale = Math.min(1, 1280 / (vid.videoWidth || 1280));
+      const c = document.createElement("canvas");
+      c.width = Math.round((vid.videoWidth || 1280) * scale); c.height = Math.round((vid.videoHeight || 720) * scale);
+      c.getContext("2d").drawImage(vid, 0, 0, c.width, c.height);
+      thumbData = c.toDataURL("image/jpeg", 0.82);
+      const at = Math.round(vid.currentTime);
+      done = true; clearTimeout(timer); vid.removeAttribute("src"); vid.load();
+      $("thumbUrl").value = ""; updatePreview();
+      msg("urlMsg", "✓ Thumbnail taken from the video (at " + at + " s). Pick your own picture below if you prefer.", "ok");
+    } catch (e) { clearTimeout(timer); fail("The browser won't let this page copy a picture from the video because the server doesn't send the CORS header. Use the Caddyfile from the guide (step 8), or pick a picture below."); }
+  };
+  vid.onerror = () => { clearTimeout(timer); fail("The video couldn't be loaded for a picture. Check the link with \"Check link\" first."); };
+  vid.src = u;
+};
 
 $("raw").onclick = () => {
   const id = driveId($("link").value), key = $("key").value.trim();
@@ -322,6 +441,12 @@ $("check").onclick = async () => {
 };
 
 function build() {
+  if (mode === "url") {
+    const url = directUrl();
+    if (!url) { msg("makeMsg", "Paste the video link from your server first (starting with https://).", "bad"); return null; }
+    const title = $("title").value.trim() || "Video";
+    return { title, html: playerHtml({ url, title, thumb: thumbSrc() }) };
+  }
   const id = driveId($("link").value), key = $("key").value.trim();
   if (!id) { msg("makeMsg", "Paste a Google Drive video link first.", "bad"); return null; }
   const title = $("title").value.trim() || "Video";
@@ -346,8 +471,8 @@ $("test").onclick = () => {
 };
 
 // ---------- the generated player page ----------
-function playerHtml({ id, key, title, thumb }) {
-  const cfg = JSON.stringify({ id, key, title }).replace(/</g, "\\u003c");
+function playerHtml({ id, key, url, title, thumb }) {
+  const cfg = JSON.stringify(url ? { url, title } : { id, key, title }).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -399,7 +524,7 @@ function playerHtml({ id, key, title, thumb }) {
     <span class="shade"></span><span class="play"><i>▶</i></span><h1>${esc(title)}</h1>
   </button>
   <video id="v" playsinline webkit-playsinline preload="none" hidden></video>
-  <div id="spin" hidden><div style="display:grid;justify-items:center;gap:12px"><i></i><span id="load" style="font-size:14px;background:rgba(0,0,0,.55);padding:4px 10px;border-radius:999px">Connecting to Google Drive…</span></div></div>
+  <div id="spin" hidden><div style="display:grid;justify-items:center;gap:12px"><i></i><span id="load" style="font-size:14px;background:rgba(0,0,0,.55);padding:4px 10px;border-radius:999px">${url ? "Connecting…" : "Connecting to Google Drive…"}</span></div></div>
   <div id="big" hidden><i>▶</i></div>
   <div id="time" class="hide" hidden></div>
   <div id="bar" hidden>
@@ -414,9 +539,12 @@ function playerHtml({ id, key, title, thumb }) {
 "use strict";
 const C = ${cfg};
 const $ = (id) => document.getElementById(id);
-const v = $("v"), stage = $("stage"), POS = "vp.pos." + C.id;
+const DIRECT = !!C.url;
+const v = $("v"), stage = $("stage"), POS = "vp.pos." + (C.id || C.url);
 const API = "https://www.googleapis.com/drive/v3/files/" + C.id;
-$("dl").href = "https://drive.google.com/uc?export=download&id=" + C.id;
+// On your own server, "?dl=1" makes it send the file as a download (see the Caddyfile in the guide).
+$("dl").href = DIRECT ? C.url + (C.url.indexOf("?") < 0 ? "?" : "&") + "dl=1" : "https://drive.google.com/uc?export=download&id=" + C.id;
+if (DIRECT) $("dl").setAttribute("download", "");
 
 const fmt = (s) => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, "0"); return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + x; };
 
@@ -439,7 +567,7 @@ function goFullscreen() {
 }
 
 let playErr = "", started = false, waitingSince = 0, clickedAt = 0, stallShown = false;
-const STAGE = ["Connecting to Google Drive…", "Reading the video's info…", "Buffering…", "Buffering…", "Starting…"];
+const STAGE = [DIRECT ? "Connecting to the video server…" : "Connecting to Google Drive…", "Reading the video's info…", "Buffering…", "Buffering…", "Starting…"];
 setInterval(() => {
   if (!clickedAt || failedOnce || stallShown) return;
   $("load").textContent = STAGE[v.readyState] + (v.readyState < 1 && Date.now() - clickedAt > 8000 ? " (big files with the video's index at the end take longer)" : "");
@@ -452,8 +580,8 @@ $("cover").onclick = () => {
   $("cover").hidden = true;
   v.hidden = false; $("bar").hidden = false; $("time").hidden = false; $("spin").hidden = false;
   goFullscreen();
-  if (!C.key) { useDrivePlayer(""); return; }
-  v.src = API + "?alt=media&supportsAllDrives=true&key=" + encodeURIComponent(C.key);
+  if (!DIRECT && !C.key) { useDrivePlayer(""); return; }
+  v.src = DIRECT ? C.url : API + "?alt=media&supportsAllDrives=true&key=" + encodeURIComponent(C.key);
   const saved = Number(localStorage.getItem(POS)) || 0;
   if (saved > 5) v.addEventListener("loadedmetadata", () => { if (saved < v.duration - 10) v.currentTime = saved; }, { once: true });
   v.preload = "auto";
@@ -510,6 +638,7 @@ async function diagnose(kind) {
     ? "nothing arrived for 30 seconds (browser state " + v.readyState + "/" + v.networkState + (playErr ? ", " + playErr : "") + ")"
     : (v.error ? (v.error.message || "error code " + v.error.code) : playErr);
   $("spin").hidden = false;
+  if (DIRECT) return diagnoseDirect(kind, browserSaid);
   let text = "", status = 0;
   const media = API + "?alt=media&supportsAllDrives=true&key=" + encodeURIComponent(C.key);
   try {
@@ -550,13 +679,36 @@ async function diagnose(kind) {
   if (kind === "stall") { stallPanel(text); return; }
   useDrivePlayer(text);
 }
+// Same checks for a video on your own server (no Google Drive fallback there).
+async function diagnoseDirect(kind, browserSaid) {
+  let text = "";
+  try {
+    const r = await fetchT(C.url, { headers: { Range: "bytes=0-1" } }, 15000);
+    if (r.status === 404) text = "The video file isn't on the server any more (or its name changed).";
+    else if (!r.ok) text = "The video server answered with error " + r.status + ".";
+    else if (r.status !== 206) text = "The video server doesn't allow jumping inside the file (range requests).";
+    else {
+      const size = Number(((r.headers.get("content-range") || "").match(/\\/(\\d+)$/) || [])[1]) || 0;
+      try {
+        const d = describeMp4(await analyzeMp4(C.url, size));
+        text = d.problems.length ? d.problems.join(" ") + " (" + d.parts.join(", ") + ")"
+          : "The file looks fine (" + d.parts.join(", ") + "), but the browser " + (kind === "stall" ? "got stuck: " : "stopped with: ") + browserSaid;
+      } catch (e) { text = e.kind === "timeout" ? "The video server is answering very slowly right now." : "The browser stopped with: " + browserSaid; }
+    }
+  } catch (e) {
+    text = navigator.onLine === false ? "No internet connection." : (e.name === "AbortError" ? "The video server didn't answer within 15 seconds (it may be busy or switched off)." : "Couldn't reach the video server (it may be switched off, or its address changed). Browser said: " + browserSaid);
+  }
+  $("spin").hidden = true;
+  if (kind === "stall") stallPanel(text); else showError(text);
+}
 function stallPanel(text) {
   $("spin").hidden = true;
   $("err").innerHTML = "";
   $("err").append(document.createTextNode("The video isn't starting. " + text), document.createElement("br"));
   const mk = (label, fn, ghost) => { const b = document.createElement("button"); b.textContent = label; b.onclick = fn; b.style.margin = "12px 6px 0"; if (ghost) b.style.background = "rgba(255,255,255,.18)"; $("err").append(b); };
   mk("Keep waiting", () => { $("err").hidden = true; failedOnce = false; stallShown = false; clickedAt = Date.now(); waitingSince = started ? Date.now() : 0; $("spin").hidden = false; }, true);
-  mk("Use Google Drive's player", () => { $("err").hidden = true; useDrivePlayer(text); });
+  if (DIRECT) mk("Reload", () => location.reload());
+  else mk("Use Google Drive's player", () => { $("err").hidden = true; useDrivePlayer(text); });
   $("err").hidden = false; $("bar").classList.remove("hide");
 }
 function showError(text) {
@@ -585,7 +737,7 @@ function useDrivePlayer(why) {
 </html>
 `;
 }
-updatePreview();
+setMode(mode);
 </script>
 </body>
 </html>
