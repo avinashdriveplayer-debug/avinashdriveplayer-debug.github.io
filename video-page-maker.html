@@ -39,9 +39,10 @@
   <h1>Video Page Maker</h1>
 
   <div class="card">
-    <label>Google API key (saved on this device only)
+    <label>Google API key (optional, saved on this device only)
       <input type="password" id="key" placeholder="AIza…" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-    <p class="hint">Don't have one yet? See the README, "Get your API key" (about 5 minutes, free).</p>
+    <p class="hint">Without a key, the page plays with Google Drive's own player (works anywhere, also as a file on your computer).
+      With a key you get the simple full-screen player with only ⟲10 / 10⟳ / mute / download. For pages you open as a local file, the key must have <b>no website restriction</b> (README).</p>
   </div>
 
   <div class="card">
@@ -81,6 +82,128 @@
 
 <script>
 "use strict";
+// Reads the codec info of an MP4/MOV file straight from Drive using small byte-range requests
+// (a few KB in total, even for a multi-GB file). Self-contained: also copied into each player page.
+async function analyzeMp4(url, size) {
+  const rd = async (start, len) => {
+    if (size && start + len > size) len = size - start;
+    const r = await fetch(url, { headers: { Range: "bytes=" + start + "-" + (start + len - 1) } });
+    if (!r.ok) { const e = new Error("HTTP " + r.status); e.status = r.status; e.body = await r.text().catch(() => ""); throw e; }
+    return new DataView(await r.arrayBuffer());
+  };
+  const tag = (dv, o) => String.fromCharCode(dv.getUint8(o), dv.getUint8(o + 1), dv.getUint8(o + 2), dv.getUint8(o + 3));
+  const out = { tracks: [], moovAtEnd: false };
+  const head = await rd(0, 16);
+  const c0 = String.fromCharCode(head.getUint8(0));
+  if (c0 === "<" || c0 === "{") { out.kind = "notvideo"; return out; }
+  if (tag(head, 4) !== "ftyp") { out.kind = "notmp4"; out.sig = tag(head, 4); return out; }
+  out.kind = "mp4"; out.brand = tag(head, 8);
+  let reqs = 0;
+  async function walk(start, end, want) {
+    const found = {};
+    let pos = start;
+    while (pos + 8 <= end && reqs++ < 400) {
+      const h = await rd(pos, 16);
+      let sz = h.getUint32(0), hdr = 8;
+      const type = tag(h, 4);
+      if (sz === 1) { sz = Number(h.getBigUint64(8)); hdr = 16; } else if (sz === 0) sz = end - pos;
+      if (sz < 8) break;
+      if (want.includes(type)) (found[type] = found[type] || []).push({ start: pos + hdr, end: pos + sz });
+      if (type === "mdat" && !found.moov) out.mdatFirst = true;
+      pos += sz;
+    }
+    return found;
+  }
+  const top = await walk(0, size || 1e15, ["moov"]);
+  if (!top.moov) { out.kind = "nomoov"; return out; }
+  out.moovAtEnd = !!out.mdatFirst;
+  const moov = top.moov[0];
+  const traks = (await walk(moov.start, moov.end, ["trak"])).trak || [];
+  for (const t of traks.slice(0, 6)) {
+    const mdia = (await walk(t.start, t.end, ["mdia"])).mdia; if (!mdia) continue;
+    const m = await walk(mdia[0].start, mdia[0].end, ["hdlr", "minf"]);
+    if (!m.minf) continue;
+    let handler = "";
+    if (m.hdlr) { const hd = await rd(m.hdlr[0].start, 12); handler = tag(hd, 8); }
+    const stbl = (await walk(m.minf[0].start, m.minf[0].end, ["stbl"])).stbl; if (!stbl) continue;
+    const stsd = (await walk(stbl[0].start, stbl[0].end, ["stsd"])).stsd; if (!stsd) continue;
+    const len = Math.min(stsd[0].end - stsd[0].start, 4096);
+    const d = await rd(stsd[0].start, len);
+    const e = 8; // skip version/flags + entry count
+    const track = { handler, fourcc: tag(d, e + 4) };
+    const bytes = new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+    const find = (name) => { for (let i = e; i < bytes.length - 8; i++) if (tag(d, i) === name) return i + 4; return -1; };
+    if (handler === "vide") {
+      track.width = d.getUint16(e + 32); track.height = d.getUint16(e + 34);
+      const a = find("avcC");
+      if (a > 0) { track.profile = d.getUint8(a + 1); track.compat = d.getUint8(a + 2); track.level = d.getUint8(a + 3); }
+      const hv = find("hvcC");
+      if (hv > 0) { track.profile = d.getUint8(hv + 1) & 31; }
+    }
+    if (handler === "soun") {
+      track.channels = d.getUint16(e + 24);
+      const es = find("esds");
+      if (es > 0) {
+        for (let i = es; i < bytes.length - 6; i++) if (bytes[i] === 0x04) {
+          let j = i + 1; while (j < i + 5 && bytes[j] & 0x80) j++;
+          const oti = bytes[j + 1];
+          if ([0x40, 0x66, 0x67, 0x68, 0x69, 0x6b].includes(oti)) { track.oti = oti; break; }
+        }
+      }
+    }
+    out.tracks.push(track);
+  }
+  return out;
+}
+
+// Turns the analysis into plain words, and asks this browser whether it can play each part.
+function describeMp4(a) {
+  const hex = (n) => (n >>> 0).toString(16).padStart(2, "0");
+  const probe = document.createElement("video");
+  const can = (codec) => probe.canPlayType('video/mp4; codecs="' + codec + '"') !== "";
+  const AVC = { 66: "Baseline", 77: "Main", 88: "Extended", 100: "High", 110: "High 10 (10-bit)", 122: "High 4:2:2 (10-bit)", 244: "High 4:4:4" };
+  const res = { parts: [], problems: [] };
+  if (a.kind === "notvideo") { res.problems.push("Google sent back a web page instead of the video (usually a temporary block, e.g. Drive's download limit for this file)."); return res; }
+  if (a.kind === "notmp4") { res.parts.push("not an MP4/MOV file"); res.problems.push("The file isn't an MP4/MOV, so browsers can't play it directly."); return res; }
+  if (a.kind === "nomoov") { res.problems.push("The file has no index ('moov' part). It may be an unfinished or broken recording/upload."); return res; }
+  const v = a.tracks.find((t) => t.handler === "vide");
+  const s = a.tracks.find((t) => t.handler === "soun");
+  if (!v) res.problems.push("No video track found in the file.");
+  if (v) {
+    const f = v.fourcc;
+    let name = f, codec = f;
+    if (f === "avc1" || f === "avc3") {
+      name = "H.264 " + (AVC[v.profile] || "profile " + v.profile);
+      codec = f + "." + hex(v.profile) + hex(v.compat) + hex(v.level);
+    } else if (f === "hvc1" || f === "hev1") {
+      name = "HEVC/H.265" + (v.profile === 2 ? " 10-bit" : "");
+      codec = f + "." + (v.profile || 1) + ".6.L120.90";
+    } else if (f === "av01") { name = "AV1"; codec = "av01.0.08M.08"; }
+    else if (f === "vp09") { name = "VP9"; codec = "vp09.00.10.08"; }
+    else if (f === "mp4v") { name = "MPEG-4 Part 2"; codec = "mp4v.20.9"; }
+    else if (f === "apch" || f === "apcn" || f === "apcs" || f === "apco" || f === "ap4h") { name = "Apple ProRes"; codec = ""; }
+    res.parts.push("video: " + name + (v.width ? ", " + v.width + "×" + v.height : ""));
+    if (!codec || !can(codec)) {
+      let why = "The video is " + name + ", which this browser can't decode.";
+      if (v.profile === 110 || v.profile === 122 || v.profile === 244) why = "The video is H.264, but the 10-bit/4:2:2 kind that cameras use for editing. Browsers (and phones) can't play that kind, only normal 8-bit H.264.";
+      res.problems.push(why);
+    }
+  }
+  if (s) {
+    const f = s.fourcc;
+    let name = f, codec = f;
+    if (f === "mp4a") { name = s.oti === 0x6b || s.oti === 0x69 ? "MP3" : "AAC"; codec = s.oti === 0x6b ? "mp4a.6B" : "mp4a.40.2"; }
+    else if (f === "ac-3" || f === "ec-3") name = f === "ac-3" ? "Dolby AC-3" : "Dolby E-AC-3";
+    else if (["lpcm", "sowt", "twos", "ipcm", "in24", "in32", "fl32"].includes(f)) { name = "uncompressed PCM"; codec = ""; }
+    else if (f === "Opus") { name = "Opus"; codec = "opus"; }
+    else if (f === "fLaC") { name = "FLAC"; codec = "flac"; }
+    res.parts.push("sound: " + name + (s.channels ? ", " + s.channels + " ch" : ""));
+    if (!codec || !can(codec)) res.problems.push("The sound is " + name + ", which this browser can't play.");
+  }
+  if (a.moovAtEnd) res.parts.push("index at the end of the file");
+  return res;
+}
+
 const $ = (id) => document.getElementById(id);
 const KEY_LS = "videoPageMaker.apiKey";
 let thumbData = ""; // data: URI of an uploaded picture
@@ -134,6 +257,7 @@ function explain(status, body) {
   if (status === 403 && /referer|referrer/i.test(text)) return "The API key doesn't allow this website. Add this site's address under the key's 'Website restrictions'.";
   if (status === 403 && /not been used|disabled|SERVICE_DISABLED/i.test(text + reason)) return "The Google Drive API isn't turned on for your key's project. Enable it in Google Cloud.";
   if (status === 403 && /API_KEY_SERVICE_BLOCKED|blocked/i.test(text + reason)) return "The API key isn't allowed to use the Google Drive API. Add 'Google Drive API' under the key's 'API restrictions'.";
+  if (/Permission denied on the service|PERMISSION_DENIED/i.test(text + reason)) return "This API key isn't allowed to use the Google Drive API. Use a key from the project where the Drive API is enabled, and under 'API restrictions' allow Google Drive API.";
   if (status === 404) return "Video not found. Share it in Drive as 'Anyone with the link' and check the link.";
   return `Google said: ${text || "error " + status}`;
 }
@@ -141,18 +265,27 @@ function explain(status, body) {
 $("check").onclick = async () => {
   const id = driveId($("link").value), key = $("key").value.trim();
   if (!id) return msg("linkMsg", "That doesn't look like a Google Drive link.", "bad");
-  if (!key) return msg("linkMsg", "Enter your API key first.", "bad");
+  if (!key) return msg("linkMsg", "Checking needs an API key. Without one, just type the title yourself.", "bad");
   msg("linkMsg", "Checking…");
   try {
     const r = await fetch(`https://www.googleapis.com/drive/v3/files/${id}?fields=name,mimeType,size,videoMediaMetadata&supportsAllDrives=true&key=${encodeURIComponent(key)}`);
     const body = await r.json().catch(() => ({}));
     if (!r.ok) return msg("linkMsg", explain(r.status, body), "bad");
     if (!/^video\//.test(body.mimeType || "")) return msg("linkMsg", `This file is "${body.mimeType}", not a video.`, "bad");
+    const media = await fetch(`https://www.googleapis.com/drive/v3/files/${id}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(key)}`, { headers: { Range: "bytes=0-1" } });
+    if (!media.ok) return msg("linkMsg", "Found the file, but streaming was refused. " + explain(media.status, await media.json().catch(() => ({}))), "bad");
+    msg("linkMsg", "Found it. Checking the video format…");
+    let fmtInfo = "", problems = [];
+    try {
+      const d = describeMp4(await analyzeMp4(`https://www.googleapis.com/drive/v3/files/${id}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(key)}`, Number(body.size) || 0));
+      fmtInfo = d.parts.length ? " · " + d.parts.join(" · ") : ""; problems = d.problems;
+    } catch (e) { fmtInfo = " · (couldn't read the format details)"; }
     if (!$("title").value.trim()) $("title").value = body.name.replace(/\.[^.]{2,4}$/, "");
     const gb = body.size ? ` · ${(body.size / 1e9).toFixed(2)} GB` : "";
     const ms = body.videoMediaMetadata?.durationMillis;
     const dur = ms ? ` · ${Math.floor(ms / 3600000)}h ${Math.floor(ms / 60000) % 60}m` : "";
-    msg("linkMsg", `✓ Found "${body.name}"${gb}${dur}`, "ok");
+    if (problems.length) msg("linkMsg", `⚠ Found "${body.name}"${gb}${dur}${fmtInfo}. ${problems.join(" ")} The page will fall back to Google Drive's player; to use the simple player, convert it to normal MP4 (H.264, 8-bit) with HandBrake, preset "Fast 1080p30".`, "bad");
+    else msg("linkMsg", `✓ Found "${body.name}"${gb}${dur}${fmtInfo}. This browser can play it.`, "ok");
     updatePreview();
   } catch {
     msg("linkMsg", "Couldn't reach Google. Check your internet connection.", "bad");
@@ -161,7 +294,6 @@ $("check").onclick = async () => {
 
 function build() {
   const id = driveId($("link").value), key = $("key").value.trim();
-  if (!key) { msg("makeMsg", "Enter your API key first.", "bad"); return null; }
   if (!id) { msg("makeMsg", "Paste a Google Drive video link first.", "bad"); return null; }
   const title = $("title").value.trim() || "Video";
   return { title, html: playerHtml({ id, key, title, thumb: thumbSrc() }) };
@@ -224,6 +356,11 @@ function playerHtml({ id, key, title, thumb }) {
   #err { position:absolute; left:16px; right:16px; top:50%; transform:translateY(-50%); background:rgba(20,20,24,.95); border:1px solid #3a2a2a;
     border-radius:14px; padding:16px; text-align:center; font-size:15px; }
   #err button { margin-top:12px; font:inherit; border:0; border-radius:10px; padding:10px 16px; background:#ff5a3c; color:#fff; }
+  #note { position:absolute; left:10px; right:10px; top:calc(10px + env(safe-area-inset-top)); display:flex; gap:10px; align-items:center; font-size:12px; color:#ddd; pointer-events:none; }
+  #note > * { pointer-events:auto; }
+  #note span { background:rgba(0,0,0,.65); padding:6px 10px; border-radius:10px; flex:1; }
+  #note a, #note button { font:inherit; font-size:14px; color:#fff; text-decoration:none; border:0; background:rgba(255,90,60,.95); border-radius:999px; padding:8px 14px; white-space:nowrap; }
+  #note button { background:rgba(0,0,0,.65); padding:6px 10px; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -276,6 +413,7 @@ $("cover").onclick = () => {
   $("cover").hidden = true;
   v.hidden = false; $("bar").hidden = false; $("time").hidden = false; $("spin").hidden = false;
   goFullscreen();
+  if (!C.key) { useDrivePlayer(""); return; }
   v.src = API + "?alt=media&supportsAllDrives=true&key=" + encodeURIComponent(C.key);
   const saved = Number(localStorage.getItem(POS)) || 0;
   if (saved > 5) v.addEventListener("loadedmetadata", () => { if (saved < v.duration - 10) v.currentTime = saved; }, { once: true });
@@ -303,24 +441,69 @@ $("mute").onclick = (e) => { e.stopPropagation(); v.muted = !v.muted; $("mute").
 stage.addEventListener("mousemove", () => { if (!$("bar").hidden) showUi(); });
 
 // Clear error messages instead of a black screen.
+${analyzeMp4.toString()}
+${describeMp4.toString()}
+// If the video can't play here: find the real reason, then switch to Google Drive's own
+// player (it works for "Anyone with the link" files, also when the page is opened as a local file).
+function reason(status, b) {
+  const m = (b && b.error && b.error.message) || "";
+  const why = JSON.stringify(b || {});
+  if (status === 404) return "Video not found. In Google Drive, share it as \\"Anyone with the link\\".";
+  if (status === 400 && /key/i.test(m)) return "The API key in this page isn't valid.";
+  if (/referer|referrer/i.test(m + why)) return "The API key is limited to certain websites, and this page isn't one of them (a file opened from your computer counts as 'no website').";
+  if (/SERVICE_DISABLED|has not been used|is disabled/i.test(m + why)) return "The Google Drive API isn't turned on in the Google Cloud project of this API key.";
+  if (/API_KEY_SERVICE_BLOCKED|Permission denied on the service|PERMISSION_DENIED/i.test(m + why)) return "This API key isn't allowed to use the Google Drive API (check the key's 'API restrictions', and that the key is from the project where Drive API is enabled).";
+  if (/quota/i.test(m + why)) return "Google has paused downloads of this file for a while (too many views/downloads). Try again later.";
+  return "Google refused (" + status + "): " + (m || "unknown reason");
+}
+let failedOnce = false;
 v.onerror = async () => {
-  $("spin").hidden = true;
-  let text = "This video couldn't be played.";
+  if (failedOnce) return; failedOnce = true;
+  const browserSaid = v.error ? (v.error.message || "error code " + v.error.code) : "";
+  $("spin").hidden = false;
+  let text = "", status = 0;
+  const media = API + "?alt=media&supportsAllDrives=true&key=" + encodeURIComponent(C.key);
   try {
-    const r = await fetch(API + "?fields=mimeType&supportsAllDrives=true&key=" + encodeURIComponent(C.key));
-    const b = await r.json().catch(() => ({}));
-    const m = (b.error && b.error.message) || "";
-    if (r.ok) text = "This phone/browser can't play this video format (" + b.mimeType + "). MP4 works everywhere. You can still download it.";
-    else if (r.status === 404) text = "Video not found. In Google Drive, share it as \\"Anyone with the link\\".";
-    else if (r.status === 400) text = "The API key in this page isn't valid.";
-    else if (/referer|referrer/i.test(m)) text = "The API key doesn't allow this website. Add this site's address to the key's website restrictions.";
-    else if (r.status === 403) text = "Google refused: " + m;
-  } catch (e) { text = "Couldn't reach Google Drive. Check your internet connection."; }
+    const r = await fetch(media, { headers: { Range: "bytes=0-1" } });
+    status = r.status;
+    if (!r.ok) text = reason(r.status, await r.json().catch(() => ({})));
+    else {
+      let size = 0;
+      try { const m = await (await fetch(API + "?fields=size&supportsAllDrives=true&key=" + encodeURIComponent(C.key))).json(); size = Number(m.size) || 0; } catch (e) {}
+      try {
+        const d = describeMp4(await analyzeMp4(media, size));
+        text = d.problems.length ? d.problems.join(" ") + " (" + d.parts.join(", ") + "; browser said: " + browserSaid + ")"
+          : "The file looks playable (" + d.parts.join(", ") + "), but the browser stopped with: " + browserSaid;
+      } catch (e) {
+        text = e.status ? reason(e.status, (() => { try { return JSON.parse(e.body); } catch (x) { return {}; } })()) : "The browser stopped with: " + browserSaid;
+      }
+    }
+  } catch (e) { text = navigator.onLine === false ? "No internet connection." : "Google Drive couldn't be reached directly from this page."; }
+  $("spin").hidden = true;
+  if (status === 404) { showError(text); return; }
+  useDrivePlayer(text);
+};
+function showError(text) {
   $("err").innerHTML = "";
   $("err").append(document.createTextNode(text), document.createElement("br"));
   const b = document.createElement("button"); b.textContent = "Try again"; b.onclick = () => location.reload();
   $("err").append(b); $("err").hidden = false; $("bar").classList.remove("hide");
-};
+}
+function useDrivePlayer(why) {
+  try { v.removeAttribute("src"); v.load(); } catch (e) {}
+  v.hidden = true; $("bar").hidden = true; $("time").hidden = true; $("big").hidden = true; $("spin").hidden = true;
+  const f = document.createElement("iframe");
+  f.src = "https://drive.google.com/file/d/" + C.id + "/preview";
+  f.allow = "autoplay; fullscreen; encrypted-media"; f.allowFullscreen = true;
+  f.style.cssText = "position:absolute;inset:0;width:100%;height:100%;border:0;background:#000";
+  stage.prepend(f);
+  const top = document.createElement("div"); top.id = "note";
+  const msg = document.createElement("span"); msg.textContent = why ? "Playing with Google Drive's player. Why: " + why : "";
+  const dl = $("dl").cloneNode(true); dl.removeAttribute("id");
+  const x = document.createElement("button"); x.textContent = "✕"; x.onclick = () => msg.remove() || x.remove();
+  if (why) top.append(dl, msg, x); else top.append(dl);
+  stage.append(top);
+}
 <\/script>
 </body>
 </html>
